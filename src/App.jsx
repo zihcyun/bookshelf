@@ -7,7 +7,7 @@ import Cover from './components/ui/Cover'
 import ProgressBar from './components/ui/ProgressBar'
 import Icon from './components/ui/Icon'
 import { STATUS, STATUS_BADGE, SORT_OPTIONS, SORT_LABELS } from './lib/constants'
-import { loadBooks, saveBooks } from './lib/storage'
+import { loadBooks, saveBook, deleteBook } from './lib/storage'
 import { clamp } from './lib/utils'
 
 const VIEW_MODE = {
@@ -18,6 +18,7 @@ const VIEW_MODE = {
 function App() {
   const [books, setBooks] = useState([])
   const [searchQuery, setSearchQuery] = useState('')
+  const [selectedStatus, setSelectedStatus] = useState(null)
   const [selectedTag, setSelectedTag] = useState(null)
   const [sortBy, setSortBy] = useState(SORT_OPTIONS.RECENT)
   const [viewMode, setViewMode] = useState(VIEW_MODE.GRID)
@@ -27,16 +28,14 @@ function App() {
 
   // Load books from storage on mount
   useEffect(() => {
-    const loadedBooks = loadBooks()
-    setBooks(loadedBooks)
+    const fetchBooks = async () => {
+      const loadedBooks = await loadBooks()
+      setBooks(loadedBooks)
+    }
+    fetchBooks()
   }, [])
 
-  // Save books to storage whenever books change
-  useEffect(() => {
-    if (books.length >= 0) {
-      saveBooks(books)
-    }
-  }, [books])
+  // 注意：不再自动保存所有书籍，改为在操作时单独保存/删除
 
   // Keyboard shortcut: '/' to focus search
   useEffect(() => {
@@ -73,6 +72,11 @@ function App() {
   const filteredBooks = useMemo(() => {
     let result = [...books]
 
+    // Status filter
+    if (selectedStatus) {
+      result = result.filter((book) => book.status === selectedStatus)
+    }
+
     // Search filter
     if (searchQuery.trim()) {
       const query = searchQuery.toLowerCase()
@@ -106,7 +110,7 @@ function App() {
     })
 
     return result
-  }, [books, searchQuery, selectedTag, sortBy])
+  }, [books, searchQuery, selectedStatus, selectedTag, sortBy])
 
   // Book status counts
   const statusCounts = useMemo(() => {
@@ -119,25 +123,43 @@ function App() {
   }, [books])
 
   // CRUD operations
-  const handleAddBook = (book) => {
-    setBooks((prev) => [book, ...prev])
-    // Open detail drawer for the newly added book
-    setEditingBook(book)
-  }
-
-  const handleDeleteBook = (bookId) => {
-    setBooks((prev) => prev.filter((b) => b.id !== bookId))
-    // Close drawer if the deleted book is currently being edited
-    if (editingBook && editingBook.id === bookId) {
-      setEditingBook(null)
+  const handleAddBook = async (book) => {
+    try {
+      const savedBook = await saveBook(book)
+      setBooks((prev) => [savedBook, ...prev])
+      // Open detail drawer for the newly added book
+      setEditingBook(savedBook)
+    } catch (error) {
+      console.error('Failed to add book:', error)
+      alert('新增書籍失敗，請稍後再試')
     }
   }
 
-  const handleUpdateBook = (updatedBook) => {
-    setBooks((prev) => prev.map((b) => (b.id === updatedBook.id ? updatedBook : b)))
-    // Update editing book if it's the same one
-    if (editingBook && editingBook.id === updatedBook.id) {
-      setEditingBook(updatedBook)
+  const handleUpdateBook = async (updatedBook) => {
+    try {
+      const savedBook = await saveBook(updatedBook)
+      setBooks((prev) => prev.map((b) => (b.id === savedBook.id ? savedBook : b)))
+      // Update editing book if it's the same one
+      if (editingBook && editingBook.id === savedBook.id) {
+        setEditingBook(savedBook)
+      }
+    } catch (error) {
+      console.error('Failed to update book:', error)
+      alert('更新書籍失敗，請稍後再試')
+    }
+  }
+
+  const handleDeleteBook = async (bookId) => {
+    try {
+      await deleteBook(bookId)
+      setBooks((prev) => prev.filter((b) => b.id !== bookId))
+      // Close drawer if the deleted book is currently being edited
+      if (editingBook && editingBook.id === bookId) {
+        setEditingBook(null)
+      }
+    } catch (error) {
+      console.error('Failed to delete book:', error)
+      alert('刪除書籍失敗，請稍後再試')
     }
   }
 
@@ -184,19 +206,42 @@ function App() {
 
           {/* Filters Row */}
           <div className="flex flex-wrap items-center gap-4">
+            {/* Status Filter */}
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => {
+                  setSelectedStatus(null)
+                  setSelectedTag(null)
+                }}
+                className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                  selectedStatus === null
+                    ? 'border-zinc-700 bg-zinc-800 text-zinc-100'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700 hover:text-zinc-300'
+                }`}
+              >
+                全部 ({statusCounts.all})
+              </button>
+              {Object.entries(STATUS_BADGE).map(([status, badge]) => {
+                const count = statusCounts[status]
+                return (
+                  <button
+                    key={status}
+                    onClick={() => setSelectedStatus(selectedStatus === status ? null : status)}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${badge.className} ${
+                      selectedStatus === status
+                        ? 'opacity-100 ring-2 ring-offset-2 ring-offset-zinc-950'
+                        : 'opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {badge.label} ({count})
+                  </button>
+                )
+              })}
+            </div>
+
             {/* Tag Filter */}
             {allTags.length > 0 && (
               <div className="flex flex-wrap gap-2">
-                <button
-                  onClick={() => setSelectedTag(null)}
-                  className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                    selectedTag === null
-                      ? 'border-zinc-700 bg-zinc-800 text-zinc-100'
-                      : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700 hover:text-zinc-300'
-                  }`}
-                >
-                  全部 ({books.length})
-                </button>
                 {allTags.map((tag) => {
                   const tagCount = books.filter(
                     (b) => b.tags && Array.isArray(b.tags) && b.tags.includes(tag)
